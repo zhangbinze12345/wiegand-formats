@@ -1,7 +1,7 @@
 {
   "name": "wiegand-formats",
-  "version": "0.1.0",
-  "description": "Access-control credential bit layouts, keyed by format ID rather than bit count: 26/34/36-bit Wiegand plus the layouts that share those lengths.",
+  "version": "0.2.0",
+  "description": "Access-control credential bit layouts, keyed by format ID rather than bit count: 20 documented formats across 7 widths (26/32/34/35/36/37/56).",
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
@@ -27,6 +27,9 @@
     "h10304",
     "h10306",
     "keyscan",
+    "inner-range",
+    "sifer",
+    "56-bit",
     "facility-code",
     "card-number"
   ],
