@@ -29,9 +29,24 @@ export function formatsForBits(bits) {
   return formats.filter((f) => f.bits === Number(bits));
 }
 
+/**
+ * 校验位模型三态 —— 这三个值**不能合并**：
+ *   · 'none'    = 厂商明确说这一帧没有校验位（Inner Range SIFER 56），字段从第 1 位起；
+ *   · 'object'  = even/odd 区间都已公开，字段从第 2 位起；
+ *   · 'unknown' = 有校验位但位置没公开（`parity: null`），本包拒绝编解码。
+ *
+ * 把 'none' 当 'unknown' 会让 56 位被误杀；把 null 当 'none' 会编出一个没有校验的假帧 ——
+ * 后者更糟，因为它能通过所有内部检查。
+ */
+export function parityMode(f) {
+  if (f.parity === 'none') return 'none';
+  if (f.parity && Array.isArray(f.parity.even) && Array.isArray(f.parity.odd)) return 'object';
+  return 'unknown';
+}
+
 /** Layouts this package can actually build and parse. */
 export function implementedFormats() {
-  return formats.filter((f) => f.implemented && f.parity && f.fields);
+  return formats.filter((f) => f.implemented && Array.isArray(f.fields) && parityMode(f) !== 'unknown');
 }
 
 const ones = (s) => {
@@ -66,7 +81,8 @@ export function buildFrame(id, values = {}) {
       details: { id: f.id, confidence: f.confidence },
     };
   }
-  if (!f.parity || !f.fields) {
+  const mode = parityMode(f);
+  if (mode === 'unknown' || !Array.isArray(f.fields)) {
     return { ok: false, error: 'no-parity-model', message: `${f.name} has no published parity model` };
   }
 
@@ -96,11 +112,17 @@ export function buildFrame(id, values = {}) {
     payload += v.toString(2).padStart(field.bits, '0');
   }
 
-  const [evenFrom, evenTo] = f.parity.even;
-  const evenLen = evenTo - evenFrom + 1;
-  const evenBit = ones(payload.slice(0, evenLen)) % 2;          // makes the head even
-  const oddBit = (ones(payload.slice(evenLen)) + 1) % 2;         // makes the tail odd
-  const text = `${evenBit}${payload}${oddBit}`;
+  let text;
+  if (mode === 'none') {
+    // 没有校验位：整帧就是字段拼起来，第一位就是字段的第一位，不补任何头尾。
+    text = payload;
+  } else {
+    const [evenFrom, evenTo] = f.parity.even;
+    const evenLen = evenTo - evenFrom + 1;
+    const evenBit = ones(payload.slice(0, evenLen)) % 2;        // makes the head even
+    const oddBit = (ones(payload.slice(evenLen)) + 1) % 2;       // makes the tail odd
+    text = `${evenBit}${payload}${oddBit}`;
+  }
   const bytes = Math.ceil(f.bits / 8);
   return {
     ok: true,
@@ -112,6 +134,8 @@ export function buildFrame(id, values = {}) {
     hex: BigInt(`0b${text}`).toString(16).toUpperCase().padStart(bytes * 2, '0'),
     dec: BigInt(`0b${text}`).toString(10),
     bytes,
+    // 只有 56 位这种"确认没有校验位"的情况额外回报 parity，避免改变现有格式的返回形状
+    ...(mode === 'none' ? { parity: { none: true, ok: null, evenOk: null, oddOk: null } } : {}),
   };
 }
 
@@ -170,11 +194,27 @@ export function parseFrame(text, formatId) {
     };
   }
 
+  const mode = parityMode(f);
   const fields = {};
-  let offset = 2;                                // bit 1 is the leading parity bit
+  // 有校验位时第 1 位是校验位，字段从第 2 位起；56 位没有校验位，字段从第 1 位起。
+  // 写死 offset=2 会让整个 56 位帧右移一位，解出的 site 恰好是"看起来合理"的错值。
+  let offset = mode === 'none' ? 1 : 2;
   for (const field of f.fields) {
     fields[field.name] = parseInt(cleaned.slice(offset - 1, offset - 1 + field.bits), 2);
     offset += field.bits;
+  }
+
+  if (mode === 'none') {
+    return {
+      ok: true,
+      format: f.id,
+      name: f.name,
+      bits: f.bits,
+      fields,
+      text: cleaned,
+      // null = 没有校验位可判，不是"校验通过"，也不是"位置未公开"
+      parity: { none: true, ok: null, evenOk: null, oddOk: null, note: 'no parity bits in this format' },
+    };
   }
 
   const [evenFrom, evenTo] = f.parity.even;

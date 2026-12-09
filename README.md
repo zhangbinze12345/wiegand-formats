@@ -5,17 +5,19 @@ Access-control credential bit layouts, **keyed by format ID rather than bit coun
 A bit count does not identify a format. That sounds pedantic until a card that
 should open a door doesn't, and the numbers on screen look perfectly sensible:
 
-16 layouts in total, 3 of them implemented here. The other 13 are published so
+20 layouts in total, 4 of them implemented here. The other 16 are published so
 that `formatsForBits()` can explain *why* a frame is ambiguous instead of
 silently decoding it wrong.
 
 | Bit count | Known layouts | Field split differs? |
 |---|---|---|
 | 26 | HID H10301 | no — this one really is standard |
-| 34 | HID H10306 / Honeywell N10002, AWID RS2 | **yes**: 16+16 vs 8+24 |
+| 32 | ATS, generic WIE32, Kantech K32, Nedap, Maxxess | **yes**, at least five ways |
+| 34 | HID H10306 / Honeywell N10002, AWID RS2, BQT, Indala Optus, Cardkey Smartpass | **yes**: five documented splits |
+| 35 | HID Corporate 1000 | one layout, but three interleaved parity bits with no published bit map |
 | 36 | Keyscan C15001, Simplex S12906, AWID 36 | **yes**, and Keyscan never published theirs |
 | 37 | HID H10302, HID H10304, HID generic, PointGuard MDI | **yes**: no facility code vs 16-bit facility code |
-| 32 | ATS, generic WIE32, Kantech K32, Nedap, Maxxess | **yes**, at least five ways |
+| 56 | Inner Range SIFER 56 | one layout, **no parity bits at all** |
 
 Feed an AWID RS2 34-bit card to a tool that assumes H10306 and you get a facility
 code and card number that are both wrong, both plausible, and both accepted by the
@@ -43,6 +45,7 @@ formatsForBits(37);
 | `hid-h10301` | HID H10301 | 26 | the actual standard; 8 facility + 16 card |
 | `hid-h10306` | HID H10306 / Honeywell N10002 | 34 | 16 + 16 |
 | `keyscan-c15001` | Keyscan C15001 | 36 | 10 OEM + 8 facility + 16 card; **bit map is third-party** |
+| `inner-range-sifer-56` | Inner Range SIFER 56 | 56 | 24 site + 32 card; **no parity bits** — fields start at bit 1 |
 
 Everything else in `data/formats.json` carries `"implemented": false` and a note
 explaining what is missing. Two reasons to publish layouts it won't encode:
@@ -61,6 +64,15 @@ exactly when you most want the field values plus a flag.
 Parity coverage is stored as 1-based bit ranges and is computed on ranges, not on
 fields: in a 26-bit frame the even region cuts the card number in half, and in a
 36-bit frame it cuts the facility code into 7+1.
+
+There are **three** parity states and they are not interchangeable:
+`{even,odd}` means the boundaries are published; `null` means parity exists but
+its position is *not published* (the package refuses to encode those); `'none'`
+means the vendor explicitly says the frame has **no parity bits** (SIFER 56).
+For `'none'`, `parseFrame` returns `parity: { none: true, ok: null, ... }` —
+`null` is "nothing to check", not "check passed", and fields start at bit 1
+instead of bit 2. Treating `'none'` as `null` loses a format; treating `null` as
+`'none'` invents a frame with no parity that passes every internal check.
 
 ## Known disagreement: 37-bit parity
 
@@ -100,8 +112,14 @@ cards. This needs a real frame, not more reading.
 ```
 
 `confidence` is one of `high` / `medium` / `low` and is defined in `meta.confidence`.
-`null` for `fields` or `parity` means *not published*, not *no parity* — the
-generic 32-bit layouts really do have no parity bits, and say so.
+`null` for `fields` or `parity` means *not published*, not *no parity*. `'none'`
+is the separate value that means *confirmed absent*. In the published sources,
+WIE32 and Nedap are the two layouts with no parity bits; say so explicitly rather
+than inferring it from a missing field.
+
+A flat `wiegand-formats.csv` with one row per layout (same fields, plus `sources`)
+is also published alongside the site's reference table:
+<https://toolstead.net/wiegand-formats.csv>.
 
 ## Corrections are the point
 
@@ -113,7 +131,7 @@ dead URL.
 ## Test
 
 ```
-npm test        # node --test; 15 cases, external frames, no fixtures invented here
+npm test        # node --test; 20 cases, external frames, no fixtures invented here
 ```
 
 The three reference frames in the suite come from published bit maps
@@ -126,6 +144,8 @@ MIT.
 
 ## See also
 
-A browser version of the three implemented formats — with copy buttons and a
+A browser version of the four implemented formats — with copy buttons and a
 frame-width selector — lives at <https://toolstead.net/wiegand-26-34-converter/>.
-The data here is the same data that page is built from.
+The 20 documented layouts, rendered as a table with per-row confidence and
+sources, live at <https://toolstead.net/wiegand-bit-formats/>.
+The data here is the same data those pages are built from (v0.2.0).

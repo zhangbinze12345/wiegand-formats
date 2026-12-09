@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  formats, findFormat, formatsForBits, implementedFormats, parityOf, buildFrame, parseFrame,
+  formats, findFormat, formatsForBits, implementedFormats, parityMode, parityOf, buildFrame, parseFrame,
 } from '../src/index.mjs';
 
 /* 外部示例帧（不是自己编的）：26/34 来自 Maxxess AN-012 的逐位图交叉核对结果，
@@ -98,10 +98,13 @@ test('数据完整性：每条都有出处与置信度，实现的必须有校�
     assert.ok(['high', 'medium', 'low'].includes(f.confidence), `${f.id} 置信度不合法`);
     assert.ok(Array.isArray(f.sources) && f.sources.length > 0, `${f.id} 缺出处`);
     if (f.implemented) {
-      assert.ok(f.parity && f.parity.even && f.parity.odd, `${f.id} 已实现却没有校验区间`);
-      assert.ok(f.fields, `${f.id} 已实现却没有字段定义`);
-      const total = 2 + f.fields.reduce((s, x) => s + x.bits, 0);
-      assert.equal(total, f.bits, `${f.id} 字段位数 + 2 校验位 ≠ 帧长`);
+      const mode = parityMode(f);
+      assert.notEqual(mode, 'unknown', `${f.id} 已实现却没有公开的校验模型`);
+      assert.ok(Array.isArray(f.fields) && f.fields.length, `${f.id} 已实现却没有字段定义`);
+      // 'none' = 厂商明说没有校验位，字段从第 1 位起；'object' = 两个校验位
+      const parityBits = mode === 'none' ? 0 : 2;
+      const total = parityBits + f.fields.reduce((s, x) => s + x.bits, 0) + (f.unassigned || 0);
+      assert.equal(total, f.bits, `${f.id} 字段 + 校验 + 未归属 ≠ 帧长`);
     }
   }
 });
@@ -123,4 +126,49 @@ test('只有一种已实现布局的位宽，可以省略格式 id', () => {
   assert.equal(r.ok, true);
   assert.equal(r.format, 'hid-h10301');
   assert.equal(implementedFormats().filter((f) => f.bits === 26).length, 1);
+});
+
+/* v0.2.0：56 位是唯一「厂商明确说没有校验位」的格式。
+   它不能被当作 unknown 拒掉，也不能套用 26/34 的「字段从第 2 位起」——
+   两种错法都会给出能过自己检查、却开不了门的数。 */
+test('parity 三态不能混：none / object / unknown 各自独立', () => {
+  assert.equal(parityMode(findFormat('inner-range-sifer-56')), 'none');
+  assert.equal(parityMode(findFormat('hid-h10301')), 'object');
+  assert.equal(parityMode(findFormat('wie32-generic')), 'unknown');
+});
+
+test('56 位 SIFER：无校验位也能生成，整帧就是字段本身', () => {
+  const r = buildFrame('inner-range-sifer-56', { site: 1, cn: 2 });
+  assert.equal(r.ok, true);
+  assert.equal(r.bits, 56);
+  assert.equal(r.text.length, 56);
+  assert.equal(r.text.slice(0, 24), '0'.repeat(23) + '1');
+  assert.equal(r.text.slice(24), '0'.repeat(30) + '10');
+  assert.equal(r.parity.none, true);
+  assert.equal(r.parity.ok, null);
+});
+
+test('56 位 SIFER：帧 → 字段，从第 1 位起、不读首尾校验位', () => {
+  const built = buildFrame('inner-range-sifer-56', { site: 65535, cn: 4294967295 });
+  const r = parseFrame(built.text, 'inner-range-sifer-56');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.fields, { site: 65535, cn: 4294967295 });
+  assert.equal(r.parity.none, true);
+  assert.equal(r.parity.ok, null, '没有校验位不等于校验通过');
+  assert.equal(r.parity.evenOk, null);
+});
+
+test('56 位只有一种已实现布局，可以不给格式 id', () => {
+  const built = buildFrame('inner-range-sifer-56', { site: 42, cn: 42069 });
+  const r = parseFrame(built.text);
+  assert.equal(r.ok, true);
+  assert.equal(r.format, 'inner-range-sifer-56');
+});
+
+test('v0.2.0 新增的三条只做参考，buildFrame 必须拒绝', () => {
+  for (const id of ['indala-optus-34', 'cardkey-smartpass-34', 'bqt-34']) {
+    const r = buildFrame(id, { site: 1, cn: 2 });
+    assert.equal(r.ok, false, `${id} 不该可编码`);
+    assert.equal(r.error, 'not-implemented');
+  }
 });
